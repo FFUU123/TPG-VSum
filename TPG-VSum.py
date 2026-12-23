@@ -14,13 +14,6 @@ from torch_geometric.nn import SAGEConv
 #from torch.utils.checkpoint import checkpoint
 
 
-def ckpt(module, *inputs):
-    """
-    现在不再使用 torch.utils.checkpoint，直接正常前向。
-    这样就不会和 DDP 的 backward 冲突。
-    """
-    return module(*inputs)
-
 class GraphHead(nn.Module):
     def __init__(self, dim=1024, layers=3,
                  knn_k=15, knn_chunk=256, temporal_window=30, use_fp16=True):
@@ -108,22 +101,6 @@ class GraphHead(nn.Module):
 
 
 
-class SimpleImportanceHead(nn.Module):
-    """
-    不构图、不用GNN，只对每一帧特征单独打分的头。
-    输入: feats (T, D)
-    输出: logits (T,)
-    """
-    def __init__(self, dim=1024, hidden=512):
-        super().__init__()
-        self.fc1 = nn.Linear(dim, hidden)
-        self.act = nn.ReLU()
-        self.fc2 = nn.Linear(hidden, 1)
-
-    def forward(self, feats: torch.Tensor) -> torch.Tensor:
-        h = self.act(self.fc1(feats))        # (T, hidden)
-        logits = self.fc2(h).squeeze(-1)     # (T,)
-        return logits
 
 class TimePromptFusion(nn.Module):
     """
@@ -174,22 +151,7 @@ class TimePromptFusion(nn.Module):
         return out
 
 
-# Channel Attention Module
-class ChannelAttention(nn.Module):
-    def __init__(self, in_channels: int, reduction: int = 16):
-        super(ChannelAttention, self).__init__()
-        self.global_avg_pool = nn.AdaptiveAvgPool2d(1)
-        self.fc1 = nn.Conv2d(in_channels, in_channels // reduction, 1, bias=False)
-        self.relu = nn.ReLU()
-        self.fc2 = nn.Conv2d(in_channels // reduction, in_channels, 1, bias=False)
-        self.sigmoid = nn.Sigmoid()
 
-    def forward(self, x: Tensor) -> Tensor:
-        avg_out = self.global_avg_pool(x)
-        avg_out = self.fc1(avg_out)
-        avg_out = self.relu(avg_out)
-        avg_out = self.fc2(avg_out)
-        return x * self.sigmoid(avg_out)
 
 
 # Edit GoogleNet by replacing last parts with adaptive average pooling layers
@@ -608,69 +570,7 @@ class TPG_GoogleNet(nn.Module):
         else:
             raise
 
-        # Key embedding
-        if self.key_value_emb is not None and self.key_value_emb.lower() in ['k', 'kv']:
-            key = self.key_embedding(x)
-        elif self.key_value_emb is None:
-            key = x
-        else:
-            raise
 
-        # ----- 2. GoogleNet backbone + Channel Attention -----
-        x_att = self.googlenet(key)  # (T, D=1024)
-
-        # Skip connection (KC)
-        if self.Skip_connection is not None:
-            if self.Skip_connection == 'KC':
-                x_att = x_att + key.squeeze(0)[0]
-                if self.Layernorm:
-                    x_att = self.layernorm1(x_att.unsqueeze(0).unsqueeze(0)).squeeze(0).squeeze(0)
-            elif self.Skip_connection in ['CF', 'IF']:
-                pass
-            else:
-                raise
-
-        # Combine CLS token (CNN)
-        if self.CLS_on and self.CLS_mix == 'CNN':
-            self.adjust.output_size = (n_frame, self.dim)
-            x_att = self.adjust(x_att.unsqueeze(0)).squeeze(0)
-            x = self.adjust(x.squeeze(0)).unsqueeze(0)
-
-        # Scaling factor
-        if self.Scale is not None:
-            if self.Scale == 'D':
-                scaling_factor = x_att.shape[1]
-            elif self.Scale == 'T':
-                scaling_factor = x_att.shape[0]
-            elif self.Scale == 'T_D':
-                scaling_factor = x_att.shape[0] * x_att.shape[1]
-            else:
-                raise
-            scaling_factor = scaling_factor ** 0.5
-            x_att = x_att / scaling_factor
-
-        # PGL-SUM 风格的位置编码
-        if self.Positional_encoding_way == 'PGL_SUM':
-            if self.Positional_encoding is not None:
-                x_att = self.Positional_encoding_op(x_att)
-        elif self.Positional_encoding_way in ['Transformer', None]:
-            pass
-        else:
-            raise
-
-        # ----- 3. softmax_axis 决定注意力的方向 -----
-        x = x.squeeze(0)[0]
-        if self.Softmax_axis == 'T':
-            temporal_attention = F.softmax(x_att, dim=0)
-        elif self.Softmax_axis == 'D':
-            spatial_attention = F.softmax(x_att, dim=1)
-        elif self.Softmax_axis == 'TD':
-            temporal_attention = F.softmax(x_att, dim=0)
-            spatial_attention = F.softmax(x_att, dim=1)
-        elif self.Softmax_axis is None:
-            pass
-        else:
-            raise
 
         # CLS + softmax 混合模式
         if self.CLS_on and self.CLS_mix == 'SM':
@@ -721,59 +621,10 @@ class TPG_GoogleNet(nn.Module):
                 att_weight = torch.sigmoid(importance_logit)
             att_weight = att_weight / (att_weight.sum() + 1e-6)
 
-        # 不做任何采样，topk_idx 恒为 None
-        topk_idx = None
-        feat_sel = x_out_s   # 为了兼容旧字段名，仍然返回
+    
+   
 
-        # ----- 5. 利用 softmax 结果对特征加权 -----
-        if self.Softmax_axis == 'T':
-            x_out = x_out_s * temporal_attention
-        elif self.Softmax_axis == 'D':
-            x_out = x_out_s * spatial_attention
-        elif self.Softmax_axis == 'TD':
-            T, D = x_out_s.shape
-            adjust_frame = T / D
-            adjust_dimension = D / T
-            if self.Balance == 'T':
-                x_out = x_out_s * temporal_attention * adjust_frame + x_out_s * spatial_attention
-            elif self.Balance == 'D':
-                x_out = x_out_s * temporal_attention + x_out_s * spatial_attention * adjust_dimension
-            elif self.Balance == 'BD':
-                if T > D:
-                    x_out = x_out_s * temporal_attention + x_out_s * spatial_attention * adjust_dimension
-                elif T < D:
-                    x_out = x_out_s * temporal_attention * adjust_frame + x_out_s * spatial_attention
-                else:
-                    x_out = x_out_s * temporal_attention + x_out_s * spatial_attention
-            elif self.Balance == 'BU':
-                if T > D:
-                    x_out = x_out_s * temporal_attention * adjust_frame + x_out_s * spatial_attention
-                elif T < D:
-                    x_out = x_out_s * temporal_attention + x_out_s * spatial_attention * adjust_dimension
-                else:
-                    x_out = x_out_s * temporal_attention + x_out_s * spatial_attention
-            elif self.Balance is None:
-                x_out = x_out_s * temporal_attention + x_out_s * spatial_attention
-            else:
-                raise
-        elif self.Softmax_axis is None:
-            x_out = x_out_s * x_att
-        else:
-            raise
 
-        # Skip connection (CF)
-        if self.Skip_connection == 'CF':
-            if x_out.shape != x_att.shape:
-                x_att = adjust(x_att.unsqueeze(0)).squeeze(0)
-            x_out = x_out + x_att
-            if self.Layernorm:
-                x_out = self.layernorm2(x_out.unsqueeze(0).unsqueeze(0)).squeeze(0).squeeze(0)
-
-        # Skip connection (IF)
-        if self.Skip_connection == 'IF':
-            x_out = x_out + x
-            if self.Layernorm:
-                x_out = self.layernorm3(x_out.unsqueeze(0).unsqueeze(0)).squeeze(0).squeeze(0)
 
         # Combine CLS token (Final)
         if self.CLS_on and self.CLS_mix == 'Final':
