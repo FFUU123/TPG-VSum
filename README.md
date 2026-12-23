@@ -180,63 +180,8 @@ feature extraction instructions should be added when they are included
 in the code release. Do not redistribute datasets or extracted features
 unless their licenses permit it.
 
-## Training and evaluation
 
-Training and evaluation commands depend on the entry-point scripts and
-configuration files in the released repository. Add the exact commands
-after confirming the script names and argument conventions.
 
-``` bash
-# Train on SumMe
-<SumMe training command>
-
-# Train on TVSum
-<TVSum training command>
-
-# Train on VideoXum
-<VideoXum training command>
-
-# Evaluate a trained checkpoint
-<evaluation command>
-```
-
-Replace the placeholders with commands tested against the released code.
-The corresponding configuration files should document graph
-hyperparameters, temporal prompting settings, loss weights, summary
-budget, and checkpoint-selection protocol.
-
-## Reproducibility notes
-
-For reproducible comparisons, report:
-
-1.  dataset version and split files;
-2.  feature extraction backbone and feature dimensions;
-3.  random seeds and cross-validation folds;
-4.  graph construction hyperparameters;
-5.  temporal prompting configuration;
-6.  all loss definitions and loss weights;
-7.  checkpoint-selection procedure;
-8.  summary reconstruction and evaluation scripts;
-9.  hardware and runtime measurement settings.
-
-For SumMe and TVSum, note that selecting between checkpoints using the
-test fold can introduce model-selection bias. A validation-based
-checkpoint-selection protocol is preferable for new experiments.
-
-## Limitations
-
-TPG-VSum has several limitations. The temporal prompt table uses a
-predefined maximum sequence length, so longer sampled sequences require
-an extension or interpolation strategy. Local sparse graph construction
-may not fully capture dependencies between temporally distant events. In
-addition, visual-only representations may have difficulty distinguishing
-visually similar events with different semantic importance.
-
-## Citation
-
-If you use TPG-VSum in your research, please cite the corresponding
-paper. Replace the placeholder below with the final bibliographic
-information when available.
 
 ``` bibtex
 @article{tpgvsum,
