@@ -1,7 +1,3 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-# train.py  –  end-to-end 5-fold 训练 + 验证 + 保存 best 权重
-# ----------------------------------------------------------
 
 import os, h5py, shutil, math, numpy as np, torch, torch.nn.functional as F
 from pathlib import Path
@@ -63,14 +59,7 @@ def simple_kfold(n_splits, n_samples, shuffle=True, random_state=42):
         current = stop
 
 
-if "SumMe" in cfg.datasets:
-    cfg.learning_rate = "3e-4"  # 字符串 → 与默认保持一致类型
-    cfg.epochs = 80
-    cfg.lam = 0.30
-    cfg.L_cov_w = 0.20
-    cfg.rank_w = 0.10
-    cfg.div_w = 0.03  # 约束选出的关键帧之间不冗余，避免挑选内容高度相似的帧。
-    cfg.adapt_phi = True
+
 
 print_args(cfg)
 report_params(
@@ -180,19 +169,6 @@ for dataset in tqdm(cfg.datasets, desc="DATASET", ncols=72):
             if p.requires_grad and id(p) not in gh_param_ids
         ]
 
-        # 5) 构建优化器
-        # optimizer = torch.optim.Adam(
-        #     [{"params": other_params, "lr": base_lr}] +          # 为空时自动跳过
-        #     [{"params": gh_params,     "lr": base_lr * 4}],
-        #     weight_decay=float(cfg.weight_decay)
-        # )
-        param_groups = [{"params": other_params, "lr": base_lr}]
-        if len(gh_params) > 0:  # 只有在存在 GraphHead 参数时才追加这个组
-            param_groups.append({"params": gh_params, "lr": base_lr * 4})
-        optimizer = torch.optim.Adam(param_groups, weight_decay=float(cfg.weight_decay))
-        # （可选）验证微调时 other_params 是否真的为空
-        if finetune_epochs and has_gh:
-            assert len(other_params) == 0, "Backbone 仍在训练！请检查 requires_grad_ 设置"
 
         if (dataset == "SumMe" and Path("./weights/TVSum_pretrain.pt").exists()
                 and resume_ckpt is None):
